@@ -1,0 +1,10 @@
+{
+  "name": "beasttype",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "beasttype — typing test with accounts, profiles, rankings and custom backgrounds",
+  "dependencies": {
+    "@netlify/blobs": "^8.1.0"
+  }
+}
