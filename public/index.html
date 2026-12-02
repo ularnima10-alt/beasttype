@@ -166,6 +166,14 @@ h2{margin:0}
 .tr b.w{color:var(--accent);font-size:16px}
 .empty{padding:36px 16px;text-align:center;color:var(--dim)}
 
+/* admin */
+#adminBox .bar{margin:14px 0 18px}
+#adminBox .filters{margin-bottom:14px}
+.tr.adm{grid-template-columns:minmax(0,1fr) 62px 62px 176px}
+.tr.adm .row-btns{justify-content:flex-end;flex-wrap:nowrap;font-family:var(--ui)}
+.tr.banned{opacity:.55}
+@media(max-width:700px){.tr.adm{grid-template-columns:minmax(0,1fr) 40px 40px 138px;gap:6px}.tr.adm .btn.small{padding:7px 10px;font-size:12px}}
+
 /* profile */
 .prof{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
 .prof .info{flex:1;min-width:200px}
@@ -235,6 +243,7 @@ footer{padding:18px 0 26px;text-align:center;color:var(--dim);font-size:12px}
     <nav>
       <a href="#/" data-nav="test">test</a>
       <a href="#/ranking" data-nav="ranking">ranking</a>
+      <a href="#/admin" data-nav="admin" id="navAdmin" hidden>admin</a>
     </nav>
     <div class="right">
       <button class="icon-btn" id="themeBtn" title="orqa fon / theme">🎨</button>
@@ -315,6 +324,9 @@ footer{padding:18px 0 26px;text-align:center;color:var(--dim);font-size:12px}
 
     <!-- ===== PROFILE ===== -->
     <section id="v-profile" hidden><div id="profileBox"></div></section>
+
+    <!-- ===== ADMIN ===== -->
+    <section id="v-admin" hidden><div id="adminBox"></div></section>
   </main>
 
   <footer>
@@ -782,6 +794,7 @@ $('#practiceBtn').addEventListener('click', () => {
 /* =================== AUTH =================== */
 function updateUserBox(){
   const box = $('#userBox'); box.innerHTML = '';
+  $('#navAdmin').hidden = !(currentUser && currentUser.isAdmin);
   if (currentUser) box.append(h('a', { class:'ub', href:'#/me', title:'profil' }, avatarEl(currentUser, 30), h('span', { text:currentUser.name })));
   else box.append(h('button', { class:'btn small', text:'log in', onclick:openLogin }));
 }
@@ -928,26 +941,88 @@ async function renderProfile(id){
         h('button', { class:'btn', text:'📷 rasm tanlash', onclick:() => file.click() }),
         h('button', { class:'btn danger', text:'rasmni olib tashlash', onclick:() => { newAvatar = null; head.firstChild.replaceWith(avatarEl({ name:u.name, avatar:null }, 96)); toast('"saqlash" ni bosing'); } }),
         file),
-      h('div', { class:'row-btns' }, save, h('button', { class:'btn danger', text:'chiqish (log out)', onclick:logout })));
+      h('div', { class:'row-btns' }, save, h('button', { class:'btn danger', text:'chiqish (log out)', onclick:logout })),
+      h('p', { class:'hint', text:'ID: ' + u.id }));
     parts.push(h('h3', { text:'profilni tahrirlash' }), form);
   }
   box.replaceChildren(...parts);
+}
+
+/* =================== ADMIN =================== */
+let adminTab = 'stats', adminQ = '', adminLb = { time:30, lang:'en' };
+async function adminPost(path, body, okMsg){
+  try { await api('/api/admin/' + path, { method:'POST', body }); toast(okMsg); renderAdmin(); } catch(e){ toast(e.message); }
+}
+function admRow(cls, who, a, b, act){
+  return h('div', { class:'tr adm ' + cls }, who, h('span', { class:'n', text:a }), h('span', { class:'n', text:b }), h('span', { class:'n row-btns' }, act));
+}
+async function renderAdmin(){
+  const box = $('#adminBox');
+  if (!currentUser || !currentUser.isAdmin){
+    box.replaceChildren(h('div', { class:'card empty', text: currentUser ? 'Bu sahifa faqat admin uchun.' : 'Admin panel uchun avval log in qiling.' }));
+    return;
+  }
+  const tabs = h('div', { class:'bar' }, ...[['stats','statistika'],['users','foydalanuvchilar'],['lb','reyting']].map(([k, t]) =>
+    h('button', { class:'chip' + (adminTab === k ? ' on' : ''), text:t, onclick:() => { adminTab = k; renderAdmin(); } })));
+  const body = h('div', {}, h('div', { class:'empty', text:'yuklanmoqda…' }));
+  box.replaceChildren(h('h2', { text:'🛠 admin panel' }), tabs, body);
+  try {
+    if (adminTab === 'stats'){
+      const s = await api('/api/admin/stats');
+      const st = (l, v, sub) => h('div', { class:'stat' }, h('small', { text:l }), h('b', { text:String(v) }), sub ? h('div', { class:'sub', text:sub }) : null);
+      body.replaceChildren(h('div', { class:'stats' },
+        st('foydalanuvchilar', s.users, 'bugun +' + s.today), st('testlar', s.tests), st('yozilgan vaqt', s.minutes + ' daq'),
+        st('Google', s.google), st('Telegram', s.telegram), st('bloklangan', s.banned)));
+    } else if (adminTab === 'users'){
+      const d = await api('/api/admin/users?q=' + encodeURIComponent(adminQ));
+      const search = h('input', { type:'text', placeholder:'ism yoki ID bo\'yicha qidirish (Enter)', value:adminQ, style:'max-width:360px;margin-bottom:14px' });
+      search.addEventListener('keydown', e => { if (e.key === 'Enter'){ adminQ = search.value; renderAdmin(); } });
+      const t = h('div', { class:'table' }, admRow('th', h('span', { text:'foydalanuvchi (' + d.total + ')' }), 'testlar', 'wpm', null));
+      if (!d.users.length) t.append(h('div', { class:'empty', text:'Hech kim topilmadi.' }));
+      d.users.forEach(u => t.append(admRow(u.banned ? 'banned' : '',
+        h('a', { class:'who', href:'#/u/' + u.id, title:u.id }, avatarEl({ name:u.name, avatar:u.avatar }, 28),
+          h('span', { text:u.name + (u.admin ? ' · admin' : '') + (u.banned ? ' · bloklangan' : '') })),
+        String(u.tests), u.best ? String(Math.round(u.best)) : '–',
+        u.admin ? null : [
+          h('button', { class:'btn small' + (u.banned ? '' : ' danger'), text:u.banned ? 'ochish' : 'blok',
+            onclick:() => adminPost('ban', { id:u.id, banned:!u.banned }, u.banned ? 'Blok ochildi' : 'Bloklandi') }),
+          h('button', { class:'btn small danger', text:'o\'chirish',
+            onclick:() => { if (confirm(u.name + ' butunlay o\'chirilsinmi? Bu qaytarilmaydi.')) adminPost('delete', { id:u.id }, 'O\'chirildi'); } }),
+        ])));
+      body.replaceChildren(search, t);
+    } else {
+      const chip = (label, on, fn) => h('button', { class:'chip' + (on ? ' on' : ''), text:label, onclick:fn });
+      const filters = h('div', { class:'filters' },
+        h('div', { class:'bar' }, ...[15,30,60].map(tm => chip(tm + 's', adminLb.time === tm, () => { adminLb.time = tm; renderAdmin(); }))),
+        h('div', { class:'bar' }, ...['en','uz'].map(lg => chip(lg === 'uz' ? 'o\'zbek' : 'english', adminLb.lang === lg, () => { adminLb.lang = lg; renderAdmin(); }))));
+      const d = await api(`/api/leaderboard?time=${adminLb.time}&lang=${adminLb.lang}&period=all&sort=wpm`);
+      const t = h('div', { class:'table' }, admRow('th', h('span', { text:'foydalanuvchi' }), 'aniqlik', 'wpm', null));
+      if (!d.rows.length) t.append(h('div', { class:'empty', text:'Bu bo\'limda hali natija yo\'q.' }));
+      d.rows.forEach(r => t.append(admRow('',
+        h('a', { class:'who', href:'#/u/' + r.id }, avatarEl(r, 28), h('span', { text:r.rank + '. ' + r.name })),
+        r.acc + '%', String(Math.round(r.wpm)),
+        h('button', { class:'btn small danger', text:'olib tashlash',
+          onclick:() => { if (confirm(r.name + ' natijasi (' + Math.round(r.wpm) + ' wpm) reytingdan olib tashlansinmi?')) adminPost('score-delete', { id:r.id, time:adminLb.time, lang:adminLb.lang }, 'Natija olib tashlandi'); } }))));
+      body.replaceChildren(filters, t);
+    }
+  } catch(e){ body.replaceChildren(h('div', { class:'card empty', text:'Yuklab bo\'lmadi: ' + e.message })); }
 }
 
 /* =================== ROUTER =================== */
 function route(){
   const parts = (location.hash || '#/').split('/');
   const a = parts[1] || '', b = parts[2];
-  const next = a === 'ranking' ? 'ranking' : (a === 'me' || a === 'u') ? 'profile' : 'test';
+  const next = a === 'ranking' ? 'ranking' : a === 'admin' ? 'admin' : (a === 'me' || a === 'u') ? 'profile' : 'test';
   if (view === 'test' && next !== 'test'){ clearInterval(timer); stopReplay(); testDirty = true; }
   view = next;
-  $('#v-test').hidden = view !== 'test'; $('#v-ranking').hidden = view !== 'ranking'; $('#v-profile').hidden = view !== 'profile';
+  $('#v-test').hidden = view !== 'test'; $('#v-ranking').hidden = view !== 'ranking'; $('#v-profile').hidden = view !== 'profile'; $('#v-admin').hidden = view !== 'admin';
   $('#main').classList.toggle('top', view !== 'test');
-  $$('nav a').forEach(x => x.classList.toggle('on', x.dataset.nav === (view === 'ranking' ? 'ranking' : view === 'test' ? 'test' : '')));
+  $$('nav a').forEach(x => x.classList.toggle('on', x.dataset.nav === (view === 'ranking' ? 'ranking' : view === 'test' ? 'test' : view === 'admin' ? 'admin' : '')));
   if (view === 'test'){ if (testDirty){ testDirty = false; newTest(); } else if (!finished) focusInput(); }
   else hidden.blur();
   if (view === 'ranking') renderRanking();
   if (view === 'profile') renderProfile(a === 'me' ? 'me' : b);
+  if (view === 'admin') renderAdmin();
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -958,7 +1033,7 @@ window.addEventListener('hashchange', route);
   try {
     const [c, me] = await Promise.all([api('/api/config'), api('/api/me')]);
     serverCfg = c; currentUser = me.user;
-    if (currentUser){ await adoptUserTheme(); updateUserBox(); syncPanel(); if (view === 'profile') route(); }
+    if (currentUser){ await adoptUserTheme(); updateUserBox(); syncPanel(); if (view === 'profile' || view === 'admin') route(); }
   } catch(e){ apiOnline = false; }
 })();
 </script>
