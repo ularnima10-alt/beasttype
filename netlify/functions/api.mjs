@@ -10,6 +10,8 @@ const env = (k) => process.env[k] || "";
 const store = (name) => getStore({ name, consistency: "strong" });
 const COOKIE = "bt_session";
 const MONTH = 60 * 60 * 24 * 30;
+// Admins are listed in the ADMIN_IDS env variable (comma separated user ids, e.g. "g_1234567890,t_987654321")
+const isAdmin = (id) => !!id && env("ADMIN_IDS").split(",").map((x) => x.trim()).filter(Boolean).includes(id);
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
@@ -73,7 +75,7 @@ function publicUser(u) {
     provider: u.provider, joined: u.createdAt, stats: u.stats || { tests: 0, seconds: 0 }, bests: u.bests || {},
   };
 }
-const ownUser = (u) => ({ ...publicUser(u), theme: u.theme || null, hasBgImage: !!u.hasBgImage });
+const ownUser = (u) => ({ ...publicUser(u), theme: u.theme || null, hasBgImage: !!u.hasBgImage, isAdmin: isAdmin(u.id) });
 
 async function upsertUser(id, provider, p) {
   const users = store("users");
@@ -225,6 +227,8 @@ export default async (req) => {
     /* --- submit a score --- */
     if (path === "/score" && method === "POST") {
       if (!uid) return json({ error: "login required" }, 401);
+      const me = await store("users").get(uid, { type: "json" });
+      if (me && me.banned) return json({ error: "account blocked" }, 403);
       const { time, lang, words, log } = await readJson(req, 250_000);
       const res = simulate(words, log, time, lang);
       if (!res.ok) return json({ error: res.error }, 422);
@@ -273,11 +277,97 @@ export default async (req) => {
       entries.sort((a, b) => b[sort] - a[sort] || b.wpm - a.wpm);
       entries = entries.slice(0, 100);
       const users = store("users");
-      const rows = await Promise.all(entries.map(async (e, i) => {
+      const found = await Promise.all(entries.map(async (e) => {
         const u = await users.get(e.uid, { type: "json" });
-        return { rank: i + 1, id: e.uid, name: u ? u.name : "beast", avatar: u ? avatarPath(u) : null, wpm: e.wpm, raw: e.raw, acc: e.acc, cons: e.cons, at: e.at };
+        if (u && u.banned) return null; // blocked users are hidden from the ranking
+        return { id: e.uid, name: u ? u.name : "beast", avatar: u ? avatarPath(u) : null, wpm: e.wpm, raw: e.raw, acc: e.acc, cons: e.cons, at: e.at };
       }));
+      const rows = found.filter(Boolean).map((r, i) => ({ rank: i + 1, ...r }));
       return json({ rows, time, lang, period, sort, minAcc: MIN_ACC });
+    }
+
+    /* --- admin (only ids listed in ADMIN_IDS) --- */
+    if (path.startsWith("/admin/")) {
+      if (!isAdmin(uid)) return json({ error: "forbidden" }, 403);
+      const users = store("users"), lb = store("lb");
+
+      const loadUsers = async () => {
+        const { blobs } = await users.list();
+        return (await Promise.all(blobs.slice(0, 2000).map((b) => users.get(b.key, { type: "json" })))).filter(Boolean);
+      };
+      // remove leaderboard entries of a user (one category, or all when cat is null)
+      const removeScores = async (id, cat) => {
+        const cats = cat ? [cat] : TIMES.flatMap((t) => LANGS.map((l) => `${t}-${l}`));
+        for (const c of cats) await lb.delete(`all/${c}/${id}`);
+        const { blobs } = await lb.list({ prefix: "day/" });
+        const tails = cats.map((c) => `/${c}/${id}`);
+        await Promise.all(blobs.filter((b) => tails.some((t) => b.key.endsWith(t))).map((b) => lb.delete(b.key)));
+      };
+
+      if (path === "/admin/stats" && method === "GET") {
+        const list = await loadUsers();
+        const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0);
+        const sum = (f) => list.reduce((s, u) => s + (f(u) || 0), 0);
+        return json({
+          users: list.length,
+          today: list.filter((u) => u.createdAt >= dayStart.getTime()).length,
+          tests: sum((u) => u.stats && u.stats.tests),
+          minutes: Math.round(sum((u) => u.stats && u.stats.seconds) / 60),
+          google: list.filter((u) => u.provider === "google").length,
+          telegram: list.filter((u) => u.provider === "telegram").length,
+          banned: list.filter((u) => u.banned).length,
+        });
+      }
+
+      if (path === "/admin/users" && method === "GET") {
+        const q = clean(url.searchParams.get("q"), 40).toLowerCase();
+        let list = await loadUsers();
+        if (q) list = list.filter((u) => String(u.name).toLowerCase().includes(q) || u.id.toLowerCase().includes(q));
+        list.sort((a, b) => b.createdAt - a.createdAt);
+        return json({
+          total: list.length,
+          users: list.slice(0, 200).map((u) => ({
+            id: u.id, name: u.name, provider: u.provider, joined: u.createdAt, avatar: avatarPath(u),
+            tests: (u.stats && u.stats.tests) || 0,
+            best: Math.max(0, ...Object.values(u.bests || {}).map((b) => b.wpm)) || 0,
+            banned: !!u.banned, admin: isAdmin(u.id),
+          })),
+        });
+      }
+
+      if (path === "/admin/ban" && method === "POST") {
+        const { id, banned } = await readJson(req);
+        if (!ID_RE.test(id || "")) return json({ error: "bad id" }, 400);
+        if (isAdmin(id)) return json({ error: "admin can't be blocked" }, 400);
+        const u = await users.get(id, { type: "json" });
+        if (!u) return json({ error: "no user" }, 404);
+        u.banned = !!banned;
+        await users.setJSON(id, u);
+        return json({ ok: true, banned: u.banned });
+      }
+
+      if (path === "/admin/delete" && method === "POST") {
+        const { id } = await readJson(req);
+        if (!ID_RE.test(id || "")) return json({ error: "bad id" }, 400);
+        if (isAdmin(id)) return json({ error: "admin can't be deleted" }, 400);
+        await removeScores(id, null);
+        await users.delete(id);
+        await store("avatars").delete(id);
+        await store("bgs").delete(id);
+        return json({ ok: true });
+      }
+
+      if (path === "/admin/score-delete" && method === "POST") {
+        const { id, time, lang } = await readJson(req);
+        if (!ID_RE.test(id || "") || !TIMES.includes(+time) || !LANGS.includes(lang)) return json({ error: "bad request" }, 400);
+        const cat = `${+time}-${lang}`;
+        await removeScores(id, cat);
+        const u = await users.get(id, { type: "json" });
+        if (u && u.bests && u.bests[cat]) { delete u.bests[cat]; await users.setJSON(id, u); }
+        return json({ ok: true });
+      }
+
+      return json({ error: "not found" }, 404);
     }
 
     return json({ error: "not found" }, 404);
